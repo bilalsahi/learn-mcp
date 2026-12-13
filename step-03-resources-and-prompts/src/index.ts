@@ -1,9 +1,8 @@
 import { env } from "cloudflare:workers";
 import {
   McpServer,
-  ResourceNotFoundError,
   ResourceTemplate,
-  type Resource
+  ResourceNotFoundError
 } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
@@ -35,58 +34,13 @@ function errorResult(message: string) {
   };
 }
 
-// The SDK's resource-template list callback gets no cursor, so a client cannot
-// page through a template's resources. List a capped number and let the
-// template read any note by ID.
-const NOTES_PAGE_SIZE = 100;
-const MAX_LISTED_NOTES = 500;
-
-async function listNoteResources(): Promise<Resource[]> {
-  const resources: Resource[] = [];
-  let cursor: string | undefined;
-
-  for (let page = 0; page < MAX_LISTED_NOTES / NOTES_PAGE_SIZE; page++) {
-    const result = await env.NOTES.list({
-      prefix: NOTE_PREFIX,
-      limit: NOTES_PAGE_SIZE,
-      cursor
-    }).catch(() => null);
-
-    if (result === null) break;
-
-    for (const key of result.keys) {
-      const metadata = noteMetadataSchema.safeParse(key.metadata);
-      if (!metadata.success) continue;
-
-      const id = key.name.slice(NOTE_PREFIX.length);
-
-      resources.push({
-        uri: `note://${id}`,
-        name: id,
-        title: metadata.data.preview,
-        description: `[${metadata.data.category}] ${metadata.data.preview}`,
-        mimeType: "text/plain",
-        annotations: {
-          audience: ["user"],
-          priority: 0.5,
-          lastModified: metadata.data.createdAt
-        }
-      });
-    }
-
-    if (result.list_complete) break;
-    cursor = result.cursor;
-  }
-
-  return resources;
-}
-
 function createMcpServer() {
   const server = new McpServer({
     name: "learn-mcp-step-03",
     version: "0.1.0"
   });
 
+  // LIST NOTES — returns short previews; does NOT return full text
   server.registerTool(
     "list_notes",
     {
@@ -163,6 +117,7 @@ function createMcpServer() {
     }
   );
 
+  // GET NOTE — returns one note's full text by ID
   server.registerTool(
     "get_note",
     {
@@ -220,6 +175,7 @@ function createMcpServer() {
     }
   );
 
+  // CREATE NOTE — saves a new note from what the user says
   server.registerTool(
     "create_note",
     {
@@ -260,8 +216,6 @@ function createMcpServer() {
         );
       }
 
-      mcpHandler.notify.resourcesChanged();
-
       return {
         content: [{ type: "text", text: `Created note ${id}.` }],
         structuredContent: note
@@ -269,6 +223,7 @@ function createMcpServer() {
     }
   );
 
+  // DELETE NOTE — permanently deletes one note by ID
   server.registerTool(
     "delete_note",
     {
@@ -311,8 +266,6 @@ function createMcpServer() {
         );
       }
 
-      mcpHandler.notify.resourcesChanged();
-
       return {
         content: [{ type: "text", text: `Deleted note ${id}.` }],
         structuredContent: { id, deleted: true }
@@ -320,11 +273,10 @@ function createMcpServer() {
     }
   );
 
+  // RESOURCE TEMPLATE: publish each note as note://{id}
   server.registerResource(
     "note",
-    new ResourceTemplate("note://{id}", {
-      list: async () => ({ resources: await listNoteResources() })
-    }),
+    new ResourceTemplate("note://{id}", { list: undefined }),
     {
       title: "Account notes",
       description:
@@ -382,6 +334,7 @@ function createMcpServer() {
     }
   );
 
+  // PROMPT: summarize_notes with optional tag argument
   server.registerPrompt(
     "summarize_notes",
     {

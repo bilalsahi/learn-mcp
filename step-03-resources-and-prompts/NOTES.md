@@ -1,6 +1,6 @@
 # Step 03 notes
 
-Live `/mcp` URL: https://learn-mcp-step-03.bashartc14.workers.dev/mcp
+Live `/mcp` URL: https://learn-mcp-step-03.dasging-dude.workers.dev/mcp
 
 ## Why prompts are rarely used today
 
@@ -26,16 +26,16 @@ The trade-off is that the model has to recognise the skill from its name and des
 
 ## Feature review: tool, resource or prompt?
 
-| Feature | Primitive | Why it belongs there |
-| --- | --- | --- |
-| `list_notes` | Tool | The model decides when it needs to browse notes, and it passes `limit` and `cursor` to page through them. A resource list is shown to the person in an attach picker; it is not a query the model can run while it works. |
-| `get_note` | Tool | The model decides it needs one note by ID and calls it mid-task. It is read-only, so it carries `readOnlyHint: true`, but it is still model-controlled. The same note is also a resource: the tool is the model's path, the resource is the app or user's path. |
-| `create_note` | Tool | It changes state, so it cannot be a resource. The model chooses it when the user asks to save something, and the write needs a validated input and a returned ID. |
-| `delete_note` | Tool | It is a destructive change, so it carries `destructiveHint: true` and its description asks the user to confirm first. A resource is read-only and a prompt only returns messages, so neither can delete. |
-| `note://{id}` resource and its list | Resource | A note is read-only data at a stable address, which is exactly what the app or user attaches to a conversation. The template lets a client read any note by ID, even one missing from the capped list (the list stops at 500 because this SDK's template list callback has no cursor). |
-| `resourcesChanged()` after create and delete | Supporting resource behaviour, not a fourth primitive | It publishes `notifications/resources/list_changed` so a subscribed client knows to list again. It belongs with resources because resources are what changed. |
-| `summarize_notes` | Prompt | The person starts it and supplies the optional `tag`; the server returns messages and does no work. That is the prompt model: user-controlled, a ready-made starting message. |
-| `src/bad-tool-example.ts` | Not part of the server | It is the deliberately bad tool from step 2's comparison and it is never registered. It should stay unregistered: it exists to be compared with the good design, not exposed to a client. |
+| Feature                                      | Primitive                                             | Why it belongs there                                                                                                                                                                                                                                                                   |
+| -------------------------------------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_notes`                                 | Tool                                                  | The model decides when it needs to browse notes, and it passes `limit` and `cursor` to page through them. A resource list is shown to the person in an attach picker; it is not a query the model can run while it works.                                                              |
+| `get_note`                                   | Tool                                                  | The model decides it needs one note by ID and calls it mid-task. It is read-only, so it carries `readOnlyHint: true`, but it is still model-controlled. The same note is also a resource: the tool is the model's path, the resource is the app or user's path.                        |
+| `create_note`                                | Tool                                                  | It changes state, so it cannot be a resource. The model chooses it when the user asks to save something, and the write needs a validated input and a returned ID.                                                                                                                      |
+| `delete_note`                                | Tool                                                  | It is a destructive change, so it carries `destructiveHint: true` and its description asks the user to confirm first. A resource is read-only and a prompt only returns messages, so neither can delete.                                                                               |
+| `note://{id}` resource and its list          | Resource                                              | A note is read-only data at a stable address, which is exactly what the app or user attaches to a conversation. The template lets a client read any note by ID, even one missing from the capped list (the list stops at 500 because this SDK's template list callback has no cursor). |
+| `resourcesChanged()` after create and delete | Supporting resource behaviour, not a fourth primitive | It publishes `notifications/resources/list_changed` so a subscribed client knows to list again. It belongs with resources because resources are what changed.                                                                                                                          |
+| `summarize_notes`                            | Prompt                                                | The person starts it and supplies the optional `tag`; the server returns messages and does no work. That is the prompt model: user-controlled, a ready-made starting message.                                                                                                          |
+| `src/bad-tool-example.ts`                    | Not part of the server                                | It is the deliberately bad tool from step 2's comparison and it is never registered. It should stay unregistered: it exists to be compared with the good design, not exposed to a client.                                                                                              |
 
 ### What should move
 
@@ -44,3 +44,5 @@ The trade-off is that the model has to recognise the skill from its name and des
 - **`list_notes`:** do not move it to the resource list. The resource list serves the attach picker; `list_notes` serves the model's own browsing and pagination.
 - **`create_note` and `delete_note`:** stay tools. The later improvement is a confirmation step through elicitation (step 16), not a change of primitive.
 - **Prompt wording:** the line telling the model it can read `note://{id}` is slightly optimistic. On most hosts the model cannot read a resource by itself; the host attaches it. The reliable path is `list_notes` plus `get_note`, with an attached resource used when the host has already put it in context. Keep the resource mention, but treat it as conditional rather than the model's main route.
+
+#### Practice= (1-d, 2-a, 3-b, 4-c, 5-d, 6-a, 7-b, 8-C, 9-b, 10-d, 11-)

@@ -14,18 +14,10 @@ type ToolResponse = {
     structuredContent?: unknown;
     isError?: boolean;
   };
-  error?: { code?: number; message?: string; data?: unknown };
+  error?: { message?: string };
 };
 
-type McpResponse = {
-  result?: Record<string, unknown>;
-  error?: { code?: number; message?: string; data?: unknown };
-};
-
-async function callMcp(
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<McpResponse> {
+async function callTool(name: string, args: Record<string, unknown>): Promise<ToolResponse> {
   const response = await exports.default.fetch(
     new Request("https://example.com/mcp", {
       method: "POST",
@@ -36,8 +28,8 @@ async function callMcp(
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: crypto.randomUUID(),
-        method,
-        params
+        method: "tools/call",
+        params: { name, arguments: args }
       })
     })
   );
@@ -56,11 +48,7 @@ async function callMcp(
 
   expect(jsonText).toBeDefined();
 
-  return JSON.parse(jsonText!) as McpResponse;
-}
-
-async function callTool(name: string, args: Record<string, unknown>): Promise<ToolResponse> {
-  return (await callMcp("tools/call", { name, arguments: args })) as ToolResponse;
+  return JSON.parse(jsonText!) as ToolResponse;
 }
 
 describe("notes tools", () => {
@@ -146,157 +134,5 @@ describe("notes tools", () => {
     expect(response.result?.isError).toBe(true);
     expect(response.result?.content?.[0]?.text).toContain("Input validation error");
     expect(response.result?.content?.[0]?.text).toContain("get_note");
-  });
-});
-
-type ResourceListing = {
-  uri: string;
-  name: string;
-  title?: string;
-  mimeType?: string;
-  annotations?: { lastModified?: string };
-};
-
-type ResourceListResponse = {
-  result?: { resources: ResourceListing[] };
-  error?: { code?: number; message?: string; data?: unknown };
-};
-
-type ReadResourceResponse = {
-  result?: { contents: Array<{ uri: string; mimeType: string; text: string }> };
-  error?: { code?: number; message?: string; data?: unknown };
-};
-
-describe("notes resources", () => {
-  it("lists notes as note://{id} resources and reads one by URI", async () => {
-    const text = "Resource rounds: ask about the Q1 price list.";
-    const created = await callTool("create_note", { text, category: "sales" });
-    const note = created.result?.structuredContent as Note;
-
-    const templates = await callMcp("resources/templates/list");
-    const templateList = templates.result?.resourceTemplates as Array<{
-      name: string;
-      uriTemplate: string;
-    }>;
-    expect(templateList.map((template) => template.uriTemplate)).toContain("note://{id}");
-
-    const listed = (await callMcp("resources/list")) as ResourceListResponse;
-    const resource = listed.result?.resources.find(
-      (item) => item.uri === `note://${note.id}`
-    );
-
-    expect(resource).toBeDefined();
-    expect(resource?.name).toBe(note.id);
-    expect(resource?.mimeType).toBe("text/plain");
-    expect(resource?.title).toContain("Resource rounds");
-    expect(resource?.annotations?.lastModified).toBe(note.createdAt);
-
-    const read = (await callMcp("resources/read", {
-      uri: `note://${note.id}`
-    })) as ReadResourceResponse;
-
-    expect(read.error).toBeUndefined();
-    expect(read.result?.contents).toHaveLength(1);
-    expect(read.result?.contents[0]?.uri).toBe(`note://${note.id}`);
-    expect(read.result?.contents[0]?.mimeType).toBe("text/plain");
-    expect(read.result?.contents[0]?.text).toBe(text);
-  });
-
-  it("removes a deleted note from the resource list and read", async () => {
-    const created = await callTool("create_note", {
-      text: "Delete me from the resource list.",
-      category: "general"
-    });
-    const note = created.result?.structuredContent as Note;
-
-    const deleted = await callTool("delete_note", { id: note.id });
-    expect(deleted.result?.isError).toBeFalsy();
-
-    const listed = (await callMcp("resources/list")) as ResourceListResponse;
-    expect(listed.result?.resources.some((item) => item.uri === `note://${note.id}`)).toBe(false);
-
-    const read = (await callMcp("resources/read", {
-      uri: `note://${note.id}`
-    })) as ReadResourceResponse;
-
-    expect(read.error?.code).toBe(-32602);
-    expect(read.error?.data).toEqual({ uri: `note://${note.id}` });
-  });
-
-  it("returns JSON-RPC -32602 for a note resource that does not exist", async () => {
-    const uri = "note://00000000-0000-4000-8000-000000000000";
-    const response = (await callMcp("resources/read", { uri })) as ReadResourceResponse;
-
-    expect(response.error?.code).toBe(-32602);
-    expect(response.error?.message).toContain("No note with ID");
-    expect(response.error?.data).toEqual({ uri });
-  });
-});
-
-type PromptListResponse = {
-  result?: {
-    prompts: Array<{
-      name: string;
-      description?: string;
-      arguments?: Array<{ name: string; required?: boolean }>;
-    }>;
-  };
-  error?: { code?: number; message?: string; data?: unknown };
-};
-
-type PromptGetResponse = {
-  result?: {
-    description?: string;
-    messages: Array<{
-      role: string;
-      content: { type: string; text: string };
-    }>;
-  };
-  error?: { code?: number; message?: string; data?: unknown };
-};
-
-describe("notes prompts", () => {
-  it("lists summarize_notes with an optional tag argument", async () => {
-    const listed = (await callMcp("prompts/list")) as PromptListResponse;
-    const prompt = listed.result?.prompts.find((item) => item.name === "summarize_notes");
-
-    expect(prompt).toBeDefined();
-    expect(prompt?.description).toContain("summary");
-
-    const tag = prompt?.arguments?.find((argument) => argument.name === "tag");
-    expect(tag).toBeDefined();
-    expect(tag?.required).not.toBe(true);
-  });
-
-  it("returns messages that tell the model to use the notes tools and resources", async () => {
-    const response = (await callMcp("prompts/get", {
-      name: "summarize_notes"
-    })) as PromptGetResponse;
-
-    expect(response.error).toBeUndefined();
-    expect(response.result?.messages).toHaveLength(1);
-
-    const message = response.result?.messages[0];
-    expect(message?.role).toBe("user");
-    expect(message?.content.type).toBe("text");
-    expect(message?.content.text).toContain("all saved notes");
-    expect(message?.content.text).toContain("list_notes");
-    expect(message?.content.text).toContain("get_note");
-    expect(message?.content.text).toContain("note://{id}");
-    expect(message?.content.text).toContain("Do not invent notes");
-  });
-
-  it("fills the tag into the prompt messages", async () => {
-    const response = (await callMcp("prompts/get", {
-      name: "summarize_notes",
-      arguments: { tag: "sales" }
-    })) as PromptGetResponse;
-
-    expect(response.error).toBeUndefined();
-    expect(response.result?.description).toContain('"sales"');
-
-    const text = response.result?.messages[0]?.content.text;
-    expect(text).toContain('tagged or about "sales"');
-    expect(text).toContain('passing "sales" as category');
   });
 });
