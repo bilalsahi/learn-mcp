@@ -1,68 +1,18 @@
-const CLAUDE_ORIGIN = "https://claude.ai";
-const CHATGPT_ORIGIN = "https://chatgpt.com";
+import type { ClientMetadataResourceFetch } from "@better-auth/oauth-provider";
 
-function isAllowedClientMetadataPath(url: URL): boolean {
-  if (url.origin === CLAUDE_ORIGIN) {
-    return (
-      url.pathname === "/oauth/mcp-oauth-client-metadata" ||
-      url.pathname === "/api/oauth/mcp-oauth-client-metadata"
-    );
-  }
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-  if (url.origin === CHATGPT_ORIGIN) {
-    return /^\/oauth\/(?:client|[a-zA-Z0-9_-]+\/client)\.json$/.test(url.pathname);
-  }
+export function createCimdTransport(fetcher: typeof fetch = fetch): ClientMetadataResourceFetch {
+  return async (input, init) => {
+    const response = await fetcher(input, { ...init, redirect: "manual" });
 
-  return false;
+    if (response.redirected || REDIRECT_STATUSES.has(response.status)) {
+      await response.body?.cancel();
+      throw new Error(`CIMD resources must not redirect (HTTP ${response.status}).`);
+    }
+
+    return response;
+  };
 }
 
-export function isAllowedCimdDocumentUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (
-      url.protocol === "https:" &&
-      url.username === "" &&
-      url.password === "" &&
-      url.hash === "" &&
-      isAllowedClientMetadataPath(url)
-    );
-  } catch {
-    return false;
-  }
-}
-
-function isAllowedFetchUrl(url: URL): boolean {
-  if (url.protocol !== "https:" || url.username || url.password || url.hash) return false;
-  if (url.origin === CLAUDE_ORIGIN) {
-    return (
-      url.pathname === "/oauth/mcp-oauth-client-metadata" ||
-      url.pathname === "/api/oauth/mcp-oauth-client-metadata" ||
-      /\/jwks\.json$/.test(url.pathname)
-    );
-  }
-  if (url.origin === CHATGPT_ORIGIN) {
-    return (
-      isAllowedClientMetadataPath(url) ||
-      url.pathname === "/oauth/jwks.json"
-    );
-  }
-  return false;
-}
-
-export async function fetchCimdResource(
-  input: RequestInfo | URL,
-  init: RequestInit = {}
-): Promise<Response> {
-  const url = new URL(input instanceof Request ? input.url : input.toString());
-  const method = (init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-
-  if (!isAllowedFetchUrl(url) || (method !== "GET" && method !== "HEAD")) {
-    throw new Error("CIMD fetch blocked by the client metadata origin allowlist.");
-  }
-
-  return fetch(input, {
-    ...init,
-    method,
-    redirect: "manual"
-  });
-}
+export const fetchClientMetadataResource = createCimdTransport();

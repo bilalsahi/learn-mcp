@@ -1,18 +1,22 @@
 import { env } from "cloudflare:workers";
+import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import {
   McpServer,
-  ResourceNotFoundError,
   ResourceTemplate,
-  type Resource
+  ResourceNotFoundError
 } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
-import { requireMcpAuth } from "@better-auth/mcp";
 import { z } from "zod";
-import { auth, authConfigured, resource } from "./auth";
-import { consentPageResponse, signInPageResponse } from "./auth-pages";
-import { listCompanyMembers, noteKey, notePrefix, resolveTenantPrincipal, type TenantPrincipal } from "./tenant";
+import { createAuth, findOrganizations, requireMcpAuth } from "./auth.js";
+import {
+  getSignedOAuthQuery,
+  renderAccountPage,
+  renderCompanyPage,
+  renderConsentPage
+} from "./auth-pages.js";
 
 const NOTE_CATEGORIES = ["general", "sales", "support", "billing"] as const;
+
 const noteCategorySchema = z.enum(NOTE_CATEGORIES);
 
 const noteSchema = z.object({
@@ -28,6 +32,27 @@ const noteMetadataSchema = z.object({
   createdAt: z.string()
 });
 
+export type TenantContext = {
+  userId: string;
+  orgId: string;
+  role: "member" | "admin";
+};
+
+const notePrefix = (tenant: TenantContext) =>
+  `org:${tenant.orgId}:user:${tenant.userId}:note:`;
+const noteKey = (tenant: TenantContext, id: string) => `${notePrefix(tenant)}${id}`;
+
+function textResponse(message: string, status: number): Response {
+  return new Response(message, {
+    status,
+    headers: {
+      "Cache-Control": "no-store",
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff"
+    }
+  });
+}
+
 function errorResult(message: string) {
   return {
     content: [{ type: "text" as const, text: message }],
@@ -35,59 +60,13 @@ function errorResult(message: string) {
   };
 }
 
-// The SDK's resource-template list callback gets no cursor, so a client cannot
-// page through a template's resources. List a capped number and let the
-// template read any note by ID.
-const NOTES_PAGE_SIZE = 100;
-const MAX_LISTED_NOTES = 500;
-
-async function listNoteResources(notesStore: KVNamespace, principal: TenantPrincipal): Promise<Resource[]> {
-  const resources: Resource[] = [];
-  let cursor: string | undefined;
-
-  for (let page = 0; page < MAX_LISTED_NOTES / NOTES_PAGE_SIZE; page++) {
-    const prefix = notePrefix(principal);
-    const result = await notesStore.list({
-      prefix,
-      limit: NOTES_PAGE_SIZE,
-      cursor
-    }).catch(() => null);
-
-    if (result === null) break;
-
-    for (const key of result.keys) {
-      const metadata = noteMetadataSchema.safeParse(key.metadata);
-      if (!metadata.success) continue;
-
-      const id = key.name.slice(prefix.length);
-
-      resources.push({
-        uri: `note://${id}`,
-        name: id,
-        title: metadata.data.preview,
-        description: `[${metadata.data.category}] ${metadata.data.preview}`,
-        mimeType: "text/plain",
-        annotations: {
-          audience: ["user"],
-          priority: 0.5,
-          lastModified: metadata.data.createdAt
-        }
-      });
-    }
-
-    if (result.list_complete) break;
-    cursor = result.cursor;
-  }
-
-  return resources;
-}
-
-function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
+function createMcpServer(tenant: TenantContext) {
   const server = new McpServer({
     name: "learn-mcp-step-04",
     version: "0.1.0"
   });
 
+  // LIST NOTES — returns short previews; does NOT return full text
   server.registerTool(
     "list_notes",
     {
@@ -123,9 +102,8 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
       annotations: { readOnlyHint: true }
     },
     async ({ limit, cursor }) => {
-      const prefix = notePrefix(principal);
-      const page = await notesStore.list({
-        prefix,
+      const page = await env.NOTES.list({
+        prefix: notePrefix(tenant),
         limit,
         cursor
       }).catch(() => null);
@@ -141,7 +119,7 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
         if (!metadata.success) return [];
 
         return [{
-          id: key.name.slice(prefix.length),
+          id: key.name.slice(notePrefix(tenant).length),
           ...metadata.data
         }];
       });
@@ -165,6 +143,7 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
     }
   );
 
+  // GET NOTE — returns one note's full text by ID
   server.registerTool(
     "get_note",
     {
@@ -182,7 +161,7 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
       annotations: { readOnlyHint: true }
     },
     async ({ id }) => {
-      const raw = await notesStore.get(noteKey(principal, id)).catch(() => undefined);
+      const raw = await env.NOTES.get(noteKey(tenant, id)).catch(() => undefined);
 
       if (raw === undefined) {
         return errorResult(
@@ -222,6 +201,7 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
     }
   );
 
+  // CREATE NOTE — saves a new note from what the user says
   server.registerTool(
     "create_note",
     {
@@ -249,7 +229,7 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
       const note = { id, text, category, createdAt };
 
       try {
-        await notesStore.put(noteKey(principal, id), JSON.stringify(note), {
+        await env.NOTES.put(noteKey(tenant, id), JSON.stringify(note), {
           metadata: {
             preview: text.slice(0, 140),
             category,
@@ -269,6 +249,7 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
     }
   );
 
+  // DELETE NOTE — permanently deletes one note by ID
   server.registerTool(
     "delete_note",
     {
@@ -289,7 +270,7 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
       annotations: { readOnlyHint: false, destructiveHint: true }
     },
     async ({ id }) => {
-      const existing = await notesStore.get(noteKey(principal, id)).catch(() => undefined);
+      const existing = await env.NOTES.get(noteKey(tenant, id)).catch(() => undefined);
 
       if (existing === undefined) {
         return errorResult(
@@ -304,7 +285,7 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
       }
 
       try {
-        await notesStore.delete(noteKey(principal, id));
+        await env.NOTES.delete(noteKey(tenant, id));
       } catch {
         return errorResult(
           `Could not delete note "${id}" because the notes store is unavailable. The note may still exist; use list_notes to check before retrying.`
@@ -322,27 +303,66 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
     "list_company_members",
     {
       title: "List company members",
-      description: "List the names, email addresses, and current roles of people in the connected company. Admins only.",
-      inputSchema: z.object({}),
-      outputSchema: z.object({ members: z.array(z.object({ name: z.string(), email: z.string(), role: z.string() })) }),
+      description:
+        "List the signed-in user's company members. Only a company admin can use this tool; the company is taken from the verified access token.",
+      inputSchema: z.object({
+        limit: z.number().int().min(1).max(50).default(20)
+      }),
+      outputSchema: z.object({
+        members: z.array(
+          z.object({
+            userId: z.string(),
+            name: z.string(),
+            email: z.string(),
+            role: z.enum(["admin", "member"])
+          })
+        )
+      }),
       annotations: { readOnlyHint: true }
     },
-    async () => {
-      const result = await listCompanyMembers(principal, env.AUTH_DB);
-      if ("error" in result) return errorResult(result.error);
-      const members = result.members;
+    async ({ limit }) => {
+      if (tenant.role !== "admin") {
+        return errorResult("403 Forbidden: only a company admin can list company members.");
+      }
+
+      const result = await env.AUTH_DB
+        .prepare(
+          `SELECT user.id AS userId, user.name, user.email, member.role
+           FROM member
+           JOIN user ON user.id = member.userId
+           WHERE member.organizationId = ?
+           ORDER BY member.createdAt
+           LIMIT ?`
+        )
+        .bind(tenant.orgId, limit)
+        .all();
+
+      const parsed = z
+        .array(
+          z.object({
+            userId: z.string(),
+            name: z.string(),
+            email: z.string(),
+            role: z.enum(["admin", "member"])
+          })
+        )
+        .safeParse(result.results);
+
+      if (!parsed.success) {
+        return errorResult("Company member records could not be read in the expected format.");
+      }
+
       return {
-        content: [{ type: "text", text: members.length ? `Found ${members.length} company member${members.length === 1 ? "" : "s"}.` : "No company members found." }],
-        structuredContent: { members }
+        content: [{ type: "text", text: `Found ${parsed.data.length} company member(s).` }],
+        structuredContent: { members: parsed.data }
       };
     }
   );
 
+  // RESOURCE TEMPLATE: publish each note as note://{id}
   server.registerResource(
     "note",
-    new ResourceTemplate("note://{id}", {
-      list: async () => ({ resources: await listNoteResources(notesStore, principal) })
-    }),
+    new ResourceTemplate("note://{id}", { list: undefined }),
     {
       title: "Account notes",
       description:
@@ -357,7 +377,7 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
         throw new ResourceNotFoundError(uri.href, "The note URI has no ID.");
       }
 
-      const raw = await notesStore.get(noteKey(principal, id)).catch(() => undefined);
+      const raw = await env.NOTES.get(noteKey(tenant, id)).catch(() => undefined);
 
       if (raw === undefined) {
         throw new Error(
@@ -400,6 +420,7 @@ function createMcpServer(notesStore: KVNamespace, principal: TenantPrincipal) {
     }
   );
 
+  // PROMPT: summarize_notes with optional tag argument
   server.registerPrompt(
     "summarize_notes",
     {
@@ -448,52 +469,142 @@ If no notes match, say so plainly. Do not invent notes, customers, amounts or da
   return server;
 }
 
+export function createMcpProtocolHandler(tenant: TenantContext) {
+  return createMcpHandler(() => createMcpServer(tenant), {
+    route: "/mcp",
+    legacy: "reject"
+  });
+}
+
+async function hasValidOAuthQuery(auth: ReturnType<typeof createAuth>, query: string) {
+  if (!query) {
+    return false;
+  }
+
+  const { secret } = await auth.$context;
+  return verifyOAuthQueryParams(query, secret);
+}
+
+function displayHost(value: string): string {
+  try {
+    const url = new URL(value);
+    return url.host || value;
+  } catch {
+    return value;
+  }
+}
+
 export default {
-  async fetch(request, env, ctx) {
-    if (!authConfigured) {
-      return new Response("Set BETTER_AUTH_URL and BETTER_AUTH_SECRET before using this server.", {
-        status: 503
-      });
+  async fetch(request, workerEnv, ctx) {
+    if (!workerEnv.AUTH_DB || !workerEnv.BETTER_AUTH_URL || !workerEnv.BETTER_AUTH_SECRET) {
+      return textResponse("Authentication is not configured.", 500);
     }
 
-    const pathname = new URL(request.url).pathname;
+    const auth = createAuth(workerEnv);
+    const url = new URL(request.url);
+    const oauthQuery = getSignedOAuthQuery(url.searchParams);
 
-    if (pathname === "/sign-in") {
-      return signInPageResponse();
-    }
-
-    if (pathname === "/consent") {
-      return consentPageResponse(request);
-    }
-
-    if (pathname === "/mcp") {
+    if (url.pathname === "/mcp") {
       if (request.method !== "POST") {
-        return new Response("Method not allowed", {
-          status: 405,
-          headers: { allow: "POST" }
-        });
+        return new Response(null, { status: 405, headers: { Allow: "POST" } });
       }
 
-      const protectedHandler = requireMcpAuth(
+      const resource = new URL("/mcp", workerEnv.BETTER_AUTH_URL).href;
+      const authenticatedHandler = requireMcpAuth(
         auth,
-        async (authorizedRequest, claims) => {
-          const principal = await resolveTenantPrincipal(claims, env.AUTH_DB);
-          if (!principal) {
-            return Response.json(
-              { jsonrpc: "2.0", id: null, error: { code: -32003, message: "Forbidden: the access token has no current company membership." } },
-              { status: 403 }
-            );
+        async (authenticatedRequest, claims) => {
+          const userId = typeof claims.sub === "string" ? claims.sub : undefined;
+          const orgId = typeof claims.orgId === "string" ? claims.orgId : undefined;
+          if (!userId || !orgId) {
+            return textResponse("The access token is missing its user or company identity.", 403);
           }
-          const handler = createMcpHandler(() => createMcpServer(env.NOTES, principal), { route: "/mcp" });
-          return handler(authorizedRequest, env, ctx);
+
+          const membership = await workerEnv.AUTH_DB.prepare(
+            `SELECT role
+             FROM member
+             WHERE organizationId = ? AND userId = ?`
+          )
+            .bind(orgId, userId)
+            .first<{ role: string }>();
+
+          if (!membership || (membership.role !== "admin" && membership.role !== "member")) {
+            return textResponse("The signed-in user is not an active member of this company.", 403);
+          }
+
+          const tenant: TenantContext = { userId, orgId, role: membership.role };
+          return createMcpProtocolHandler(tenant)(authenticatedRequest, workerEnv, ctx);
         },
         { resource }
       );
-      return protectedHandler(request);
+
+      return authenticatedHandler(request);
     }
 
-    const authResponse = await auth.handler(request);
-    if (authResponse.status !== 404) return authResponse;
-    return new Response("Not found", { status: 404 });
+    if (request.method === "GET" && url.pathname === "/sign-in") {
+      return renderAccountPage("sign-in", oauthQuery);
+    }
+
+    if (request.method === "GET" && url.pathname === "/sign-up") {
+      return renderAccountPage("sign-up", oauthQuery);
+    }
+
+    if (request.method === "GET" && url.pathname === "/select-company") {
+      if (oauthQuery && !(await hasValidOAuthQuery(auth, oauthQuery))) {
+        return textResponse("The company-selection request is invalid or has expired.", 400);
+      }
+
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) {
+        return textResponse("Sign in before choosing a company.", 401);
+      }
+
+      let companies = await findOrganizations(workerEnv.AUTH_DB, session.user.id);
+      if (companies.length === 0) {
+        const slug = `personal-${session.user.id.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`;
+        await auth.api.createOrganization({
+          body: {
+            name: `${session.user.name || "Personal"}'s company`,
+            slug,
+            keepCurrentActiveOrganization: true
+          },
+          headers: request.headers
+        });
+        companies = await findOrganizations(workerEnv.AUTH_DB, session.user.id);
+      }
+
+      if (companies.length === 0) {
+        return textResponse("A personal company could not be created for this user.", 500);
+      }
+
+      return renderCompanyPage(companies, oauthQuery);
+    }
+
+    if (request.method === "GET" && url.pathname === "/consent") {
+      if (!(await hasValidOAuthQuery(auth, oauthQuery))) {
+        return textResponse("The consent request is invalid or has expired.", 400);
+      }
+
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) {
+        return textResponse("Sign in before approving this connector.", 401);
+      }
+
+      const signedParams = new URLSearchParams(oauthQuery);
+      const clientId = signedParams.get("client_id");
+      const redirectUri = signedParams.get("redirect_uri");
+      if (!clientId || !redirectUri) {
+        return textResponse("The signed consent request is missing required details.", 400);
+      }
+
+      const scopes = (signedParams.get("scope") ?? "").split(/\s+/).filter(Boolean);
+      return renderConsentPage(
+        displayHost(clientId),
+        displayHost(redirectUri),
+        scopes,
+        oauthQuery
+      );
+    }
+
+    return auth.handler(request);
   }
 } satisfies ExportedHandler<Env>;

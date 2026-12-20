@@ -117,7 +117,7 @@ Tell me the cf commands to create a D1 database for auth (cf d1 create), then ad
 Set up Better Auth in the Worker with the D1 database, and enable what an MCP server needs to act as an OAuth-protected resource, including the discovery metadata clients look for. Add the organization plugin so every user belongs to a company with a role (member or admin), and create a personal company on a user's first sign-in. Explain each config option you set. Use Better Auth's MCP packages: mcp() from @better-auth/mcp (it is the OAuth server, so don't add oauthProvider() as well), cimd() from @better-auth/cimd for Client ID Metadata Documents, and the jwt() plugin. Keep Dynamic Client Registration only as the fallback the spec still allows, and tell me which one Claude and ChatGPT use when they connect. Once the plugins are set, generate the schema migrations for D1 with Better Auth's CLI, which is now the auth package (npx auth generate; the old @better-auth/cli package is deprecated), and apply them.
 ```
 
-> **If the Worker stops at startup with `ZodLazy is not a constructor`:** the bundle has ended up with two copies of Zod (one imported as `zod`, one as `zod/v4`). Ask Claude to alias `zod/v4` to `zod` in `vite.config.ts` (`resolve.alias`), and to explain why two copies of Zod broke the Worker.
+> **If the Worker stops at startup with `ZodLazy is not a constructor`:** check whether the bundle contains separate copies of Zod (`zod` and `zod/v4`). This step uses Cloudflare's Vite plugin (`@cloudflare/vite-plugin`) as the standard Worker build path, rather than a Wrangler config alias. Ask Claude to verify whether the Vite bundle resolves the duplicate and explain the cause; add an alias only if the duplicate remains.
 
 **5. Protect the MCP endpoint.**
 

@@ -1,23 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { isAllowedCimdDocumentUrl } from "../src/cimd-transport";
+import { createCimdTransport } from "../src/cimd-transport.js";
 
-describe("CIMD metadata URL policy", () => {
-  it("allows Claude's current CIMD metadata URL", () => {
-    expect(
-      isAllowedCimdDocumentUrl("https://claude.ai/oauth/mcp-oauth-client-metadata")
-    ).toBe(true);
+describe("CIMD fetch transport", () => {
+  it.each([301, 302, 303, 307, 308])("refuses HTTP %i redirects", async (status) => {
+    let calls = 0;
+    const transport = createCimdTransport(async (_input, init) => {
+      calls += 1;
+      expect(init?.redirect).toBe("manual");
+      return new Response(null, {
+        status,
+        headers: { Location: "https://attacker.example/metadata.json" }
+      });
+    });
+
+    await expect(transport("https://client.example/metadata.json")).rejects.toThrow(
+      `CIMD resources must not redirect (HTTP ${status}).`
+    );
+    expect(calls).toBe(1);
   });
 
-  it("allows ChatGPT's stable and callback-specific CIMD URLs", () => {
-    expect(isAllowedCimdDocumentUrl("https://chatgpt.com/oauth/client.json")).toBe(true);
-    expect(
-      isAllowedCimdDocumentUrl("https://chatgpt.com/oauth/callback_123/client.json")
-    ).toBe(true);
-  });
+  it("preserves 304 responses and conditional request headers", async () => {
+    const transport = createCimdTransport(async (_input, init) => {
+      expect(init?.redirect).toBe("manual");
+      expect(new Headers(init?.headers).get("If-None-Match")).toBe('"metadata-v1"');
+      return new Response(null, { status: 304 });
+    });
 
-  it("rejects non-HTTPS and untrusted metadata URLs", () => {
-    expect(isAllowedCimdDocumentUrl("http://claude.ai/oauth/mcp-oauth-client-metadata")).toBe(false);
-    expect(isAllowedCimdDocumentUrl("https://claude.ai.attacker.example/oauth/mcp-oauth-client-metadata")).toBe(false);
-    expect(isAllowedCimdDocumentUrl("https://attacker.example/oauth/client.json")).toBe(false);
+    const response = await transport("https://client.example/metadata.json", {
+      method: "GET",
+      headers: { "If-None-Match": '"metadata-v1"' }
+    });
+
+    expect(response.status).toBe(304);
   });
 });

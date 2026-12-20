@@ -1,98 +1,143 @@
-import { betterAuth } from "better-auth";
-import { organization } from "better-auth/plugins";
-import { jwt } from "better-auth/plugins";
 import { cimd } from "@better-auth/cimd";
-import { mcp } from "@better-auth/mcp";
-import { env } from "cloudflare:workers";
-import { fetchCimdResource, isAllowedCimdDocumentUrl } from "./cimd-transport";
+import { mcp, requireMcpAuth } from "@better-auth/mcp";
+import { defaultRoles } from "better-auth/plugins/organization/access";
+import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { jwt, organization } from "better-auth/plugins";
+import { fetchClientMetadataResource } from "./cimd-transport.js";
 
-// The defaults let Better Auth's schema CLI load the plugin definitions in
-// Node. The Worker rejects requests until the learner supplies real values.
-const configuredBaseURL = env.BETTER_AUTH_URL;
-const baseURL = (() => {
-  try {
-    return new URL(configuredBaseURL || "http://localhost:5173").origin;
-  } catch {
-    return "http://localhost:5173";
+type AuthEnvironment = {
+  AUTH_DB?: Env["AUTH_DB"];
+  BETTER_AUTH_URL: string;
+  BETTER_AUTH_SECRET?: string;
+};
+
+function requireDatabase(env: AuthEnvironment): Env["AUTH_DB"] {
+  if (!env.AUTH_DB) {
+    throw new Error("AUTH_DB is not configured.");
   }
-})();
-const secret = env.BETTER_AUTH_SECRET || "schema-generation-only-secret-never-use-at-runtime";
-const resource = new URL("/mcp", baseURL).href;
+  return env.AUTH_DB;
+}
 
-export const auth = betterAuth({
-  appName: "Stockroom Notes",
-  baseURL,
-  secret,
-  database: env.AUTH_DB,
-  emailAndPassword: {
-    enabled: true
-  },
-  disabledPaths: ["/token"],
-  advanced: {
-    ipAddress: {
-      ipAddressHeaders: ["cf-connecting-ip"]
-    }
-  },
-  databaseHooks: {
-    user: {
-      create: {
-        after: async (user) => {
-          const slug = `personal-${user.id.toLowerCase().replace(/[^a-z0-9-]/g, "-")}`;
-          await auth.api.createOrganization({
-            body: {
-              name: `${user.name}'s company`,
-              slug,
-              userId: user.id
+export async function findOrganizations(database: Env["AUTH_DB"], userId: string) {
+  const result = await database
+    .prepare(
+      `SELECT organization.id, organization.name
+       FROM member
+       JOIN organization ON organization.id = member.organizationId
+       WHERE member.userId = ?
+       ORDER BY member.createdAt`
+    )
+    .bind(userId)
+    .all<{ id: string; name: string }>();
+
+  return result.results;
+}
+
+export function createAuth(
+  env: AuthEnvironment,
+  schemaDatabase?: BetterAuthOptions["database"]
+) {
+  const baseURL = new URL(env.BETTER_AUTH_URL).origin;
+  const database = schemaDatabase ?? env.AUTH_DB;
+
+  const options = {
+    ...(database ? { database } : {}),
+    ...(env.BETTER_AUTH_SECRET ? { secret: env.BETTER_AUTH_SECRET } : {}),
+    baseURL,
+    trustedOrigins: [baseURL],
+    disabledPaths: ["/token"],
+    emailAndPassword: { enabled: true },
+    plugins: [
+      jwt({ disableSettingJwtHeader: true }),
+      organization({
+        allowUserToCreateOrganization: true,
+        organizationLimit: 1,
+        creatorRole: "admin",
+        roles: {
+          admin: defaultRoles.admin,
+          member: defaultRoles.member
+        }
+      }),
+      mcp({
+        loginPage: "/sign-in",
+        signup: { page: "/sign-up" },
+        consentPage: "/consent",
+        resource: new URL("/mcp", baseURL).href,
+        resourceSeedScope: "process",
+        allowDynamicClientRegistration: true,
+        allowUnauthenticatedClientRegistration: true,
+        clientRegistrationDefaultApplicationType: "infer",
+        clientRegistrationDefaultScopes: ["openid", "profile", "email", "offline_access"],
+        postLogin: {
+          page: "/select-company",
+          shouldRedirect: async ({ user, session }) => {
+            const activeOrganizationId = session.activeOrganizationId;
+            if (!activeOrganizationId) {
+              return true;
             }
-          });
-        }
-      }
-    }
-  },
-  plugins: [
-    jwt({ disableSettingJwtHeader: true }),
-    organization({
-      creatorRole: "admin",
-      defaultRole: "member"
-    }),
-    mcp({
-      loginPage: "/sign-in",
-      consentPage: "/consent",
-      resource,
-      scopes: ["openid", "profile", "email", "offline_access"],
-      allowDynamicClientRegistration: true,
-      allowUnauthenticatedClientRegistration: true,
-      clientRegistrationDefaultScopes: ["openid", "profile", "email", "offline_access"],
-      clientRegistrationDefaultApplicationType: "infer",
-      extensions: [{
-        claims: {
-          accessToken: async ({ user, sessionId, ctx }) => {
-            if (!user || !sessionId) return {};
-            const session = await ctx.context.adapter.findOne({
-              model: "session",
-              where: [{ field: "id", value: sessionId }]
-            }) as { userId?: unknown; activeOrganizationId?: unknown } | null;
-            const orgId = session?.activeOrganizationId;
-            if (session?.userId !== user.id || typeof orgId !== "string") return {};
-            const membership = await ctx.context.adapter.findOne({
-              model: "member",
-              where: [
-                { field: "organizationId", value: orgId },
-                { field: "userId", value: user.id }
-              ]
-            });
-            return membership ? { orgId } : {};
-          }
-        }
-      }]
-    }),
-    cimd({
-      fetchClientMetadataResource: fetchCimdResource,
-      metadataProfile: "mcp-2026-07-28",
-      isMetadataDocumentUrlAllowed: (clientId) => isAllowedCimdDocumentUrl(clientId)
-    })
-  ]
-});
 
-export { resource };
-export const authConfigured = Boolean(env.BETTER_AUTH_URL && env.BETTER_AUTH_SECRET);
+            const activeMembership = await requireDatabase(env)
+              .prepare(
+                `SELECT 1 AS active
+                 FROM member
+                 WHERE organizationId = ? AND userId = ?`
+              )
+              .bind(activeOrganizationId, user.id)
+              .first<{ active: number }>();
+
+            return activeMembership === null;
+          },
+          consentReferenceId: async ({ user, session }) => {
+            const organizationId = session.activeOrganizationId;
+            if (!organizationId) {
+              throw new Error("Choose a company before authorizing this connector.");
+            }
+
+            const membership = await requireDatabase(env)
+              .prepare(
+                `SELECT organizationId
+                 FROM member
+                 WHERE organizationId = ? AND userId = ?`
+              )
+              .bind(organizationId, user.id)
+              .first<{ organizationId: string }>();
+
+            if (!membership) {
+              throw new Error("The selected company is no longer available to this user.");
+            }
+
+            return membership.organizationId;
+          }
+        },
+        customAccessTokenClaims: async ({ user, referenceId }) => {
+          if (!user || !referenceId) {
+            throw new Error("An authenticated user and company are required.");
+          }
+
+          const membership = await requireDatabase(env)
+            .prepare(
+              `SELECT organizationId
+               FROM member
+               WHERE organizationId = ? AND userId = ?`
+            )
+            .bind(referenceId, user.id)
+            .first<{ organizationId: string }>();
+
+          if (!membership) {
+            throw new Error("The user is no longer a member of the selected company.");
+          }
+
+          return { orgId: membership.organizationId };
+        }
+      }),
+      cimd({
+        fetchClientMetadataResource,
+        metadataProfile: "mcp-2026-07-28"
+      })
+    ]
+  } satisfies BetterAuthOptions;
+
+  return betterAuth(options);
+}
+
+export { requireMcpAuth };

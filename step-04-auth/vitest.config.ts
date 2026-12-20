@@ -4,7 +4,14 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      config: true
+      config: true,
+      miniflare: {
+        compatibilityDate: "2026-12-15",
+        bindings: {
+          BETTER_AUTH_URL: "https://example.com",
+          BETTER_AUTH_SECRET: "step-04-auth-test-secret-not-for-deployment"
+        }
+      }
     })
   ],
   test: {

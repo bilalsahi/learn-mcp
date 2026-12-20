@@ -3,12 +3,13 @@ import { bindings, defineConfig } from "cf/config";
 export default defineConfig({
   worker: {
     name: "learn-mcp-step-04",
-    compatibilityDate: "2026-12-11",
+    compatibilityDate: "2026-12-19",
+    compatibilityFlags: ["global_fetch_strictly_public"],
     entrypoint: "src/index.ts",
     env: {
-      NOTES: bindings.kv({ id: "d1ae87bb99224d6488069987ee10a440" }),
+      NOTES: bindings.kv({ id: "6521d2825a5f4ee78d07716b241957d0" }),
       AUTH_DB: bindings.d1({
-        id: "bdcc3af6-bee0-435c-9566-9e8266684f7d",
+        id: "1b5d80bd-2dc7-4901-85d2-6505b0094b12",
         name: "learn-mcp-step-04-auth"
       }),
       BETTER_AUTH_URL: bindings.secret(),
