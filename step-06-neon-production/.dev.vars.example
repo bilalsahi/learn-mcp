@@ -1,0 +1,8 @@
+﻿BETTER_AUTH_URL=http://localhost:5173
+BETTER_AUTH_SECRET=replace-with-a-random-secret-of-at-least-32-characters
+# Development-branch owner connection for migrations and seeding only.
+DATABASE_URL=postgresql://<user>:<password>@<host>/<database>?sslmode=verify-full
+# Production-branch owner connection is used only by `npm run db:migrate:production`.
+PRODUCTION_DATABASE_URL=postgresql://<owner-user>:<password>@<production-host>/<database>?sslmode=verify-full
+TEST_OWNER_DATABASE_URL=postgresql://<test-owner>:<password>@<test-host>/<test-database>?sslmode=verify-full
+TEST_DATABASE_URL=postgresql://learn_mcp_connector:<password>@<test-host>/<test-database>?sslmode=verify-full

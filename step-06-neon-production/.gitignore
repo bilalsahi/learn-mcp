@@ -1,0 +1,4 @@
+.env
+.dev.vars
+hyperdrive.json
+!.dev.vars.example
