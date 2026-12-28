@@ -23,3 +23,7 @@ coverage/
 hyperdrive.json
 
 .dev.vars*
+
+# Python caches from the bootcamp skills
+__pycache__/
+*.pyc
