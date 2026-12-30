@@ -41,8 +41,8 @@ Local secrets go in a git-ignored `.dev.vars` (see `.dev.vars.example` for the r
 
 ## Reflection
 
-**What I learned:** the company a request may touch must come only from the verified token, and the database must enforce the same line with forced row-level security set per transaction, so a forgotten filter or a leaked cache key cannot cross companies. A single tenant router hides the shared-versus-dedicated tier from every tool.
+**What I learned:** How to use Stockroom MCP tools to retrieve company settings, sales summaries, and orders while understanding tenant isolation.
 
-**What was hard and how I got past it:** understanding why a query with no `org_id` filter can still pass when RLS is on, and how to prove the tests can actually fail. I got past it by adding a cross-tenant suite that plants known bugs (missing filter, query outside `forTenant`, tier-aware tool) and confirms the checks reject each one.
+**What was hard and how I got past it:** Passing a different orgId caused a validation error. I understood that company access is controlled by the authenticated token, not user-supplied IDs.
 
-**What I will learn next on my own:** read how Better Auth's organization plugin checks membership and roles, and how pgvector and row-level security work together, before starting Step 08 on semantic search.
+**What I will learn next on my own:** Explore multi-tenant security, authentication, authorization, and how to test tenant isolation in MCP servers.

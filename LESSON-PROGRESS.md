@@ -1,7 +1,7 @@
 # Lesson progress
 
-- Step: 07 Multi-tenancy
-- Finished: code, cross-tenant suite (17 tests, 89 total), deployed Worker, TENANCY.md, NOTES.md draft, fork synced with upstream and pushed.
-- Next: add `claude.png` and `chatgpt.png` (plus extra screenshots showing two companies and a refused cross-company request) to `step-07-multi-tenancy/`; rewrite the three Reflection lines in NOTES.md in your own words; update TENANCY.md Prompt 8; then commit, tag `step-07-done`, push, and update the submission form.
+- Step: 07 Multi-tenancy (completed)
+- Finished: code, cross-tenant suite (17 tests, 89 total), deployed Worker, TENANCY.md including Prompt 8 live verification, NOTES.md reflection, and the four screenshots in `step-07-multi-tenancy/` (`claude.png`, `claude-cross-company.png`, `chatgpt.png`, `chatgpt-cross-company.png`); tagged `step-07-done` and pushed to your fork.
+- Next step: Step 08 Search by meaning with pgvector. Start a new session for Step 08 and say hello.
 - Check again: why RLS still blocks a query whose `WHERE org_id` clause is removed; how the tenant router hides shared vs. dedicated tier from tools; why membership and role are re-checked on every request.
-- Next session: Step 08 Search by meaning with pgvector (start a new session and say hello).
+- Also still owed: update the submission form with your fork URL, last step `7`, and live server URL `https://learn-mcp-step-07.dasging-dude.workers.dev/mcp` at https://forms.gle/u1m8F7UjDJxk3J9M6.
